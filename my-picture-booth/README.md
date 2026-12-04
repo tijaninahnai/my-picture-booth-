@@ -38,6 +38,8 @@ Vercel → Add New → Project → import `my-picture-booth` → Environment Var
 2. Phone B: open the link. Both phones show "Connected". A is on the left, B on the right.
 3. Both: tap **Camera**, tap a frame on your own side, press the shutter.
 
+deployed on git 
+
 ## Known limits
 
 - Photos are stored in the database as base64 text. Fine for a few strips. Move to Supabase Storage later.
