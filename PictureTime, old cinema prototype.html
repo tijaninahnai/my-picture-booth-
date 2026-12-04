@@ -66,8 +66,7 @@ video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:1
       <div class="row">
         <div class="seg" id="layoutSeg">
           <button data-v="both">Both</button>
-          <button data-v="me">Me</button>
-          <button data-v="partner">Partner</button>
+          <button data-v="mine">Mine</button>
         </div>
       </div>
       <div class="row">
@@ -80,18 +79,20 @@ video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:1
 
     <div class="card">
       <h3>Camera</h3>
-      <video id="cam" playsinline muted autoplay></video>
-      <div class="row" id="whoRow">
-        <span>Shoot for</span>
-        <div class="seg" id="whoSeg">
-          <button data-v="me">Me</button>
-          <button data-v="partner">Partner</button>
+      <div class="row">
+        <span>This window is</span>
+        <div class="seg" id="sideSeg">
+          <button data-v="left">Left</button>
+          <button data-v="right">Right</button>
         </div>
       </div>
+      <video id="cam" playsinline muted autoplay></video>
       <div class="row">
+        <button id="camBtn" aria-pressed="false">Camera off</button>
         <button id="shoot" class="primary" disabled>Shoot</button>
         <button id="retake" disabled>Retake frame</button>
       </div>
+      <p class="hint">Test: open this page in a second window and set it to the other side.</p>
     </div>
 
     <div class="card">
@@ -119,7 +120,7 @@ video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:1
       </div>
     </div>
 
-    <div class="row"><button id="clear">Clear strip</button></div>
+    <div class="row"><button id="clear">Clear my side</button></div>
   </aside>
 </main>
 <div class="flash" id="flash"></div>
@@ -127,31 +128,24 @@ video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:1
 <script>
 const $=s=>document.querySelector(s);
 const cv=$('#strip'),ctx=cv.getContext('2d'),cam=$('#cam');
-const CW=480,CH=360,E=64,G=28,GAP=18,HEAD=150,FOOT=90,T=Math.PI*2;
-const S={rows:4,layout:'both',who:'me',filter:'none',target:null,sel:-1,arm:null,props:[],photos:{me:[null,null,null,null],partner:[null,null,null,null]}};
-let camReady=false,drag=-1,lay=null,noteT=0;
+const CW=480,CH=360,E=64,G=28,GAP=18,HEAD=150,FOOT=90,T=Math.PI*2,SIDES=['left','right'];
+const bc=new BroadcastChannel('picturetime-demo');
+const S={rows:4,layout:'both',side:'left',filter:'none',tg:{left:null,right:null},
+  sides:{left:{photos:[null,null,null,null],props:[],camOn:false},right:{photos:[null,null,null,null],props:[],camOn:false}},
+  live:{left:null,right:null},sel:null,arm:null};
+const me=()=>S.sides[S.side];
+let stream=null,camReady=false,drag=null,lay=null,noteT=0;
 
 function sat(s){return[.213+.787*s,.715-.715*s,.072-.072*s,.213-.213*s,.715+.285*s,.072-.072*s,.213-.213*s,.715-.715*s,.072+.928*s]}
-const F={
-  bw:{m:[.2126,.7152,.0722,.2126,.7152,.0722,.2126,.7152,.0722],c:1.12},
-  sepia:{m:[.393,.769,.189,.349,.686,.168,.272,.534,.131],c:1.02},
-  pop:{m:sat(1.7),c:1.18}
-};
+const F={bw:{m:[.2126,.7152,.0722,.2126,.7152,.0722,.2126,.7152,.0722],c:1.12},sepia:{m:[.393,.769,.189,.349,.686,.168,.272,.534,.131],c:1.02},pop:{m:sat(1.7),c:1.18}};
 function tint(src,f){
   const o=document.createElement('canvas');o.width=src.width;o.height=src.height;
   const c=o.getContext('2d');c.drawImage(src,0,0);
   const d=c.getImageData(0,0,o.width,o.height),p=d.data,m=f.m;
-  for(let i=0;i<p.length;i+=4){
-    const r=p[i],g=p[i+1],b=p[i+2];
-    for(let k=0;k<3;k++)p[i+k]=(m[k*3]*r+m[k*3+1]*g+m[k*3+2]*b-128)*f.c+128;
-  }
+  for(let i=0;i<p.length;i+=4){const r=p[i],g=p[i+1],b=p[i+2];for(let k=0;k<3;k++)p[i+k]=(m[k*3]*r+m[k*3+1]*g+m[k*3+2]*b-128)*f.c+128}
   c.putImageData(d,0,0);return o;
 }
-const photoFor=ph=>{
-  if(S.filter==='none')return ph;
-  ph.cache=ph.cache||{};
-  return ph.cache[S.filter]||(ph.cache[S.filter]=tint(ph,F[S.filter]));
-};
+const photoFor=ph=>{if(S.filter==='none')return ph;ph.cache=ph.cache||{};return ph.cache[S.filter]||(ph.cache[S.filter]=tint(ph,F[S.filter]))};
 
 const grainC=document.createElement('canvas');grainC.width=grainC.height=128;
 {const g=grainC.getContext('2d'),d=g.createImageData(128,128);for(let i=0;i<d.data.length;i+=4){const v=Math.random()*255;d.data[i]=d.data[i+1]=d.data[i+2]=v;d.data[i+3]=255}g.putImageData(d,0,0)}
@@ -165,16 +159,14 @@ const PROP={
 };
 
 function geom(){
-  const cs=S.layout==='both'?['me','partner']:[S.layout];
-  const n=cs.length,W=n*CW+(n-1)*G+2*E,H=HEAD+S.rows*CH+(S.rows-1)*GAP+FOOT,cells=[];
-  cs.forEach((col,ci)=>{for(let r=0;r<S.rows;r++)cells.push({col,idx:r,x:E+ci*(CW+G),y:HEAD+r*(CH+GAP),w:CW,h:CH})});
+  const sds=S.layout==='both'?SIDES:[S.side],n=sds.length,W=n*CW+(n-1)*G+2*E,H=HEAD+S.rows*CH+(S.rows-1)*GAP+FOOT,cells=[];
+  sds.forEach((side,ci)=>{for(let r=0;r<S.rows;r++)cells.push({side,idx:r,x:E+ci*(CW+G),y:HEAD+r*(CH+GAP),w:CW,h:CH})});
   return{W,H,cells};
 }
 function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
 
 function draw(){
-  lay=geom();
-  const{W,H,cells}=lay;
+  lay=geom();const{W,H,cells}=lay;
   cv.width=W;cv.height=H;
   ctx.fillStyle='#120d0a';ctx.fillRect(0,0,W,H);
   ctx.fillStyle='#070504';ctx.fillRect(0,0,E,H);ctx.fillRect(W-E,0,E,H);
@@ -184,23 +176,25 @@ function draw(){
   ctx.fillStyle='#c9a25e';ctx.font='700 76px "Cormorant Garamond",Georgia,serif';ctx.fillText('PICTURETIME',W/2,70);
   ctx.fillStyle='rgba(201,162,94,.4)';ctx.fillRect(E+10,136,W-2*E-20,2);
   ctx.fillStyle='#8e7f6f';ctx.font='500 20px "DM Sans",sans-serif';
-  ctx.fillText(S.layout==='both'?'ME  &  PARTNER':S.layout==='me'?'ME':'PARTNER',W/2,116);
+  ctx.fillText(S.layout==='both'?'LEFT  &  RIGHT':S.side.toUpperCase(),W/2,116);
 
   for(const c of cells){
-    const ph=S.photos[c.col][c.idx],tg=!!S.target&&S.target.col===c.col&&S.target.idx===c.idx;
+    const sd=c.side,ph=S.sides[sd].photos[c.idx],mine=sd===S.side,t=S.tg[sd]===c.idx,lv=S.sides[sd].camOn&&S.live[sd];
     ctx.fillStyle='#0a0706';ctx.fillRect(c.x,c.y,c.w,c.h);
     if(ph)ctx.drawImage(photoFor(ph),c.x,c.y,c.w,c.h);
-    else{ctx.fillStyle='#4a3d33';ctx.font='500 22px "DM Sans",sans-serif';ctx.fillText((c.col==='me'?'ME':'PARTNER')+' · '+(c.idx+1),c.x+c.w/2,c.y+c.h/2)}
-    ctx.lineWidth=tg?8:2;ctx.strokeStyle=tg?'#e8006f':'rgba(201,162,94,.55)';
-    ctx.strokeRect(c.x+(tg?4:1),c.y+(tg?4:1),c.w-(tg?8:2),c.h-(tg?8:2));
+    else if(t&&lv)ctx.drawImage(lv,c.x,c.y,c.w,c.h);
+    else{ctx.fillStyle='#4a3d33';ctx.font='500 22px "DM Sans",sans-serif';ctx.fillText(sd.toUpperCase()+' · '+(c.idx+1),c.x+c.w/2,c.y+c.h/2)}
+    ctx.lineWidth=t?8:2;ctx.strokeStyle=t?(mine?'#e8006f':'#c9a25e'):'rgba(201,162,94,.55)';
+    ctx.setLineDash(t&&!mine?[14,10]:[]);
+    ctx.strokeRect(c.x+(t?4:1),c.y+(t?4:1),c.w-(t?8:2),c.h-(t?8:2));
   }
+  ctx.setLineDash([]);
 
-  S.props.forEach((p,i)=>{
-    const c=cells.find(c=>c.col===p.col&&c.idx===p.idx);if(!c)return;
-    const s=c.h*.34*p.s,x=c.x+p.x*c.w,y=c.y+p.y*c.h;
-    ctx.save();ctx.beginPath();ctx.rect(c.x,c.y,c.w,c.h);ctx.clip();
-    ctx.translate(x,y);PROP[p.type](s,p.seed);ctx.restore();
-    if(i===S.sel){ctx.save();ctx.setLineDash([10,8]);ctx.strokeStyle='#e8006f';ctx.lineWidth=3;ctx.strokeRect(x-s*.9,y-s*1.05,s*1.8,s*2.1);ctx.restore()}
+  for(const sd of SIDES)S.sides[sd].props.forEach(pr=>{
+    const c=lay.cells.find(c=>c.side===sd&&c.idx===pr.idx);if(!c)return;
+    const s=c.h*.34*pr.s,x=c.x+pr.x*c.w,y=c.y+pr.y*c.h;
+    ctx.save();ctx.beginPath();ctx.rect(c.x,c.y,c.w,c.h);ctx.clip();ctx.translate(x,y);PROP[pr.type](s,pr.seed);ctx.restore();
+    if(pr===S.sel){ctx.save();ctx.setLineDash([10,8]);ctx.strokeStyle='#e8006f';ctx.lineWidth=3;ctx.strokeRect(x-s*.9,y-s*1.05,s*1.8,s*2.1);ctx.restore()}
   });
 
   const vg=ctx.createRadialGradient(W/2,H/2,H*.28,W/2,H/2,H*.72);
@@ -212,111 +206,149 @@ function draw(){
 
 const toStrip=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height}};
 const cellAt=p=>lay.cells.find(c=>p.x>=c.x&&p.x<c.x+c.w&&p.y>=c.y&&p.y<c.y+c.h);
-const cellOf=q=>lay.cells.find(c=>c.col===q.col&&c.idx===q.idx);
-function propAt(p){
-  for(let i=S.props.length-1;i>=0;i--){
-    const q=S.props[i],c=cellOf(q);if(!c)continue;
+function hitProp(p){
+  const ps=me().props;
+  for(let i=ps.length-1;i>=0;i--){
+    const q=ps[i],c=lay.cells.find(c=>c.side===S.side&&c.idx===q.idx);if(!c)continue;
     const s=c.h*.34*q.s,x=c.x+q.x*c.w,y=c.y+q.y*c.h;
-    if(Math.hypot(p.x-x,p.y-y)<s*.8)return i;
+    if(Math.hypot(p.x-x,p.y-y)<s*.8)return q;
   }
-  return -1;
+  return null;
 }
-
 cv.addEventListener('pointerdown',e=>{
-  const p=toStrip(e),hit=propAt(p),c=cellAt(p);
-  if(hit>=0){S.sel=hit;drag=hit}
-  else if(c&&S.arm&&S.photos[c.col][c.idx]){
-    S.props.push({type:S.arm,col:c.col,idx:c.idx,x:(p.x-c.x)/c.w,y:(p.y-c.y)/c.h,s:1,seed:Math.random()*T});
-    S.sel=S.props.length-1;drag=S.sel;
+  const p=toStrip(e),c=cellAt(p),hit=hitProp(p);
+  if(hit){S.sel=hit;drag=hit}
+  else if(c&&c.side===S.side&&S.arm&&me().photos[c.idx]){
+    const pr={type:S.arm,idx:c.idx,x:(p.x-c.x)/c.w,y:(p.y-c.y)/c.h,s:1,seed:Math.random()*T};
+    me().props.push(pr);S.sel=pr;drag=pr;
   }
-  else{S.sel=-1;if(c){S.target={col:c.col,idx:c.idx};S.who=c.col}}
-  cv.setPointerCapture(e.pointerId);
+  else if(c&&c.side===S.side){S.sel=null;S.tg[S.side]=c.idx;sendState()}
+  else if(c){say("That's your partner's side.")}
+  else S.sel=null;
+  if(drag)cv.setPointerCapture(e.pointerId);
   draw();refresh();
 });
 cv.addEventListener('pointermove',e=>{
-  if(drag<0)return;
-  const p=toStrip(e),c=cellAt(p),q=S.props[drag];
-  if(c&&S.photos[c.col][c.idx]){q.col=c.col;q.idx=c.idx;q.x=(p.x-c.x)/c.w;q.y=(p.y-c.y)/c.h}
+  if(!drag)return;
+  const p=toStrip(e),c=cellAt(p);
+  if(c&&c.side===S.side&&me().photos[c.idx]){drag.idx=c.idx;drag.x=(p.x-c.x)/c.w;drag.y=(p.y-c.y)/c.h}
   draw();
 });
-const endDrag=()=>{drag=-1};
+const endDrag=()=>{if(drag){drag=null;sendState()}};
 cv.addEventListener('pointerup',endDrag);cv.addEventListener('pointercancel',endDrag);
 
-async function startCam(){
-  try{
-    cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:960}},audio:false});
-    camReady=true;
-  }catch(err){say('Camera unavailable. Allow camera access, then reload.',1e9)}
-  refresh();
+async function setCam(on){
+  if(on){
+    try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:960}},audio:false});cam.srcObject=stream;camReady=true;me().camOn=true}
+    catch(err){say('Camera unavailable. Allow camera access and try again.',3000)}
+  }else{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=null;cam.srcObject=null;camReady=false;me().camOn=false;S.live[S.side]=null;
+  }
+  sendState();draw();refresh();
 }
-function snap(){
+function grab(w,h){
   const vw=cam.videoWidth,vh=cam.videoHeight;if(!vw)return null;
   let sw=vw,sh=vw*.75;if(sh>vh){sh=vh;sw=vh/.75}
-  const c=document.createElement('canvas');c.width=640;c.height=480;
-  const g=c.getContext('2d');g.translate(640,0);g.scale(-1,1);
-  g.drawImage(cam,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,640,480);
+  const c=document.createElement('canvas');c.width=w;c.height=h;
+  const g=c.getContext('2d');g.translate(w,0);g.scale(-1,1);g.drawImage(cam,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
   return c;
 }
-const slot=()=>{
-  if(S.target&&!S.photos[S.target.col][S.target.idx])return S.target;
-  const i=S.photos[S.who].indexOf(null);
-  return i<0?null:{col:S.who,idx:i};
-};
+setInterval(()=>{
+  if(!camReady||!me().camOn)return;
+  const c=grab(320,240);if(!c)return;
+  S.live[S.side]=c;
+  bc.postMessage({t:'live',side:S.side,img:c.toDataURL('image/jpeg',.55)});
+  if(S.tg[S.side]!==null)draw();
+},180);
+
+const slot=()=>{const m=me(),t=S.tg[S.side];if(t!==null&&!m.photos[t])return t;const i=m.photos.indexOf(null);return i<0?null:i};
 function shoot(){
-  const f=slot();if(!f)return say('The strip is full. Add a frame or retake one.');
-  const ph=snap();if(!ph)return say('Camera not ready yet.');
-  S.photos[f.col][f.idx]=ph;S.target=null;
+  if(!camReady)return say('Turn your camera on first.');
+  const i=slot();if(i===null)return say('Your side is full. Add a frame or retake one.');
+  const c=grab(640,480);if(!c)return say('Camera warming up, try again.');
+  me().photos[i]=c;S.tg[S.side]=null;
   const fl=$('#flash');fl.classList.remove('go');void fl.offsetWidth;fl.classList.add('go');
-  draw();refresh();
+  sendPhotos();sendState();draw();refresh();
 }
 
+const sendState=()=>bc.postMessage({t:'state',side:S.side,rows:S.rows,filter:S.filter,tg:S.tg[S.side],camOn:me().camOn,props:me().props});
+const sendPhotos=()=>bc.postMessage({t:'photos',side:S.side,photos:me().photos.map(c=>c?c.toDataURL('image/jpeg',.85):null)});
+function setRows(n){
+  S.rows=n;
+  for(const sd of SIDES){const ph=S.sides[sd].photos;while(ph.length<n)ph.push(null);ph.length=n;S.sides[sd].props=S.sides[sd].props.filter(p=>p.idx<n);if(S.tg[sd]!==null&&S.tg[sd]>=n)S.tg[sd]=null}
+  if(S.sel&&!me().props.includes(S.sel))S.sel=null;
+}
+function toCanvas(url,cb){const im=new Image();im.onload=()=>{const c=document.createElement('canvas');c.width=640;c.height=480;c.getContext('2d').drawImage(im,0,0,640,480);cb(c)};im.src=url}
+
+bc.onmessage=({data:m})=>{
+  if(m.t==='hello'){sendState();sendPhotos();return}
+  if(m.side===S.side)return;
+  const o=S.sides[m.side];
+  if(m.t==='state'){
+    if(m.rows!==S.rows)setRows(m.rows);
+    S.filter=m.filter;S.tg[m.side]=m.tg;o.camOn=m.camOn;o.props=m.props;
+    if(!m.camOn)S.live[m.side]=null;
+  }else if(m.t==='photos'){
+    o.photos=m.photos.map(()=>null);
+    m.photos.forEach((u,i)=>{if(u)toCanvas(u,c=>{o.photos[i]=c;draw()})});
+  }else if(m.t==='live'){
+    const im=new Image();im.onload=()=>{S.live[m.side]=im;draw()};im.src=m.img;
+    return;
+  }
+  draw();refresh();
+};
+addEventListener('pagehide',()=>{me().camOn=false;S.live[S.side]=null;sendState()});
+
 function hintText(){
-  if(S.arm)return'Tap a filled frame to place the '+S.arm+'. Drag to move it.';
-  if(S.target)return S.photos[S.target.col][S.target.idx]?'Retake clears this frame. Shoot fills the next empty one.':'Shoot to fill this frame.';
-  return'Tap an empty frame to aim, then shoot.';
+  if(S.arm)return'Tap a filled frame on your side to place the '+S.arm+'.';
+  if(!me().camOn)return'Turn your camera on, then tap a frame on your side.';
+  const t=S.tg[S.side];
+  if(t===null)return'Tap a frame on your side to show your live camera there.';
+  return me().photos[t]?'Retake clears this frame. Shoot fills the next empty one.':'Shoot to fill this frame.';
 }
 function say(m,ms=2600){const h=$('#hint');h.textContent=m;h.dataset.note=1;clearTimeout(noteT);noteT=setTimeout(()=>{delete h.dataset.note;h.textContent=hintText()},ms)}
 function press(sel,v){document.querySelectorAll(sel+' button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===v)))}
 function refresh(){
   $('#rowsN').textContent=S.rows;
   $('#plus').disabled=S.rows>=6;$('#minus').disabled=S.rows<=1;
-  $('#shoot').disabled=!camReady||!slot();
-  $('#retake').disabled=!(S.target&&S.photos[S.target.col][S.target.idx]);
-  $('#whoRow').hidden=S.layout!=='both';
-  press('#layoutSeg',S.layout);press('#whoSeg',S.who);press('#filters',S.filter);
+  const m=me(),t=S.tg[S.side];
+  $('#camBtn').textContent=m.camOn?'Camera on':'Camera off';
+  $('#camBtn').setAttribute('aria-pressed',String(m.camOn));
+  $('#shoot').disabled=!camReady||slot()===null;
+  $('#retake').disabled=!(t!==null&&m.photos[t]);
+  press('#layoutSeg',S.layout);press('#sideSeg',S.side);press('#filters',S.filter);
   document.querySelectorAll('#bag button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===S.arm)));
-  $('#bigger').disabled=$('#smaller').disabled=$('#remove').disabled=S.sel<0;
+  $('#bigger').disabled=$('#smaller').disabled=$('#remove').disabled=!S.sel;
   if(!$('#hint').dataset.note)$('#hint').textContent=hintText();
 }
 
-const bindSeg=(sel,fn)=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>fn(b.dataset.v));
-bindSeg('#layoutSeg',v=>{S.layout=v;if(v!=='both')S.who=v;S.target=null;S.sel=-1;draw();refresh()});
-bindSeg('#whoSeg',v=>{S.who=v;S.target=null;refresh()});
-bindSeg('#filters',v=>{S.filter=v;draw();refresh()});
+function bindSeg(sel,fn){document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>fn(b.dataset.v))}
+bindSeg('#layoutSeg',v=>{S.layout=v;S.sel=null;draw();refresh()});
+bindSeg('#sideSeg',async v=>{if(v===S.side)return;if(me().camOn)await setCam(false);S.side=v;S.sel=null;sendState();draw();refresh()});
+bindSeg('#filters',v=>{S.filter=v;sendState();draw();refresh()});
 document.querySelectorAll('#bag button').forEach(b=>b.onclick=()=>{S.arm=S.arm===b.dataset.v?null:b.dataset.v;refresh()});
-
+$('#camBtn').onclick=()=>setCam(!me().camOn);
 $('#shoot').onclick=shoot;
 $('#retake').onclick=()=>{
-  const t=S.target;if(!t||!S.photos[t.col][t.idx])return;
-  S.photos[t.col][t.idx]=null;
-  S.props=S.props.filter(p=>!(p.col===t.col&&p.idx===t.idx));S.sel=-1;
-  draw();refresh();
+  const m=me(),t=S.tg[S.side];if(t===null||!m.photos[t])return;
+  m.photos[t]=null;m.props=m.props.filter(p=>p.idx!==t);
+  if(!m.props.includes(S.sel))S.sel=null;
+  sendPhotos();sendState();draw();refresh();
 };
-$('#plus').onclick=()=>{if(S.rows>=6)return;S.rows++;S.photos.me.push(null);S.photos.partner.push(null);draw();refresh()};
+$('#plus').onclick=()=>{if(S.rows<6){setRows(S.rows+1);sendState();draw();refresh()}};
 $('#minus').onclick=()=>{
   if(S.rows<=1)return;const r=S.rows-1;
-  if(S.photos.me[r]||S.photos.partner[r]||S.props.some(p=>p.idx===r))return say('Clear the last row first.');
-  S.rows--;S.photos.me.pop();S.photos.partner.pop();
-  if(S.target&&S.target.idx>=S.rows)S.target=null;
-  draw();refresh();
+  if(SIDES.some(sd=>S.sides[sd].photos[r]||S.sides[sd].props.some(p=>p.idx===r)))return say('Clear the last row first.');
+  setRows(S.rows-1);sendState();draw();refresh();
 };
-$('#bigger').onclick=()=>{const p=S.props[S.sel];if(p){p.s=Math.min(2.2,p.s+.2);draw()}};
-$('#smaller').onclick=()=>{const p=S.props[S.sel];if(p){p.s=Math.max(.4,p.s-.2);draw()}};
-$('#remove').onclick=()=>{if(S.sel<0)return;S.props.splice(S.sel,1);S.sel=-1;draw();refresh()};
-$('#clear').onclick=()=>{S.photos.me.fill(null);S.photos.partner.fill(null);S.props=[];S.sel=-1;S.target=null;$('#out').hidden=true;draw();refresh()};
+$('#bigger').onclick=()=>{if(S.sel){S.sel.s=Math.min(2.2,S.sel.s+.2);draw();sendState()}};
+$('#smaller').onclick=()=>{if(S.sel){S.sel.s=Math.max(.4,S.sel.s-.2);draw();sendState()}};
+$('#remove').onclick=()=>{if(!S.sel)return;me().props=me().props.filter(p=>p!==S.sel);S.sel=null;draw();sendState();refresh()};
+$('#clear').onclick=()=>{const m=me();m.photos.fill(null);m.props=[];S.sel=null;S.tg[S.side]=null;$('#out').hidden=true;sendPhotos();sendState();draw();refresh()};
 $('#makeImg').onclick=()=>{const o=$('#out');o.src=cv.toDataURL('image/png');o.hidden=false;say('Long-press the image to save it.',4000)};
 
-draw();refresh();startCam();
+draw();refresh();bc.postMessage({t:'hello'});
 Promise.all([
   document.fonts.load('700 76px "Cormorant Garamond"'),
   document.fonts.load('italic 500 44px "Cormorant Garamond"'),
